@@ -57,6 +57,28 @@ const commands = [
     ],
   },
   {
+    name: 'perfil',
+    description: 'Look up an FF14 character profile from the Lodestone',
+    options: [
+      {
+        name: 'name',
+        description: 'Character name (e.g. Zenos yae Galvus)',
+        type: ApplicationCommandOptionType.String,
+        required: true,
+      },
+      {
+        name: 'server',
+        description: 'Character server (e.g. Balmung, Midgardsormr) — required if multiple results',
+        type: ApplicationCommandOptionType.String,
+        required: false,
+      },
+    ],
+  },
+  {
+    name: 'fashionreport',
+    description: 'Show the latest FF14 Fashion Report from Kaiyoko Star',
+  },
+  {
     name: 'help',
     description: 'Show all available commands',
   },

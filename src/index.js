@@ -3,6 +3,9 @@ const { Client, GatewayIntentBits, EmbedBuilder, ActivityType, ActionRowBuilder,
 const { DateTime } = require('luxon');
 const { zonas } = require('./zonas');
 const { obtenerNoticias, obtenerMantenimiento, obtenerStatus } = require('./noticias');
+const { getWeather, KNOWN_ZONES } = require('./weather');
+const { obtenerFashionReport } = require('./fashionreport');
+const { buscarPersonaje, obtenerPerfil, obtenerRangoFC } = require('./perfil');
 
 const client = new Client({
   intents: [
@@ -24,6 +27,9 @@ const ZONAS_ORIGEN = {
 
 let ultimaNoticiaId       = null;
 let ultimoMantenimientoId = null;
+let ultimoUpdateId        = null;
+let ultimoNoticeId        = null;
+let ultimoFashionId       = null;
 
 const statusList = [
   { text: 'over Eorzea',         type: ActivityType.Watching  },
@@ -62,6 +68,13 @@ client.on('interactionCreate', async (interaction) => {
 
   if (!interaction.isChatInputCommand()) return;
 
+  if (process.env.CHANNEL_BOT && interaction.channelId !== process.env.CHANNEL_BOT) {
+    return interaction.reply({
+      content: `Commands can only be used in <#${process.env.CHANNEL_BOT}>.`,
+      ephemeral: true,
+    });
+  }
+
   const { commandName } = interaction;
 
   // ── /time ──
@@ -84,9 +97,9 @@ client.on('interactionCreate', async (interaction) => {
       .setColor(0x9b59b6)
       .setFooter({ text: 'Starcaller • Into the Stars FC' });
 
-    for (const [nombre, { tz, abbr, bandera }] of Object.entries(zonas)) {
+    for (const [nombre, { tz, bandera }] of Object.entries(zonas)) {
       const convertida = dt.setZone(tz);
-      embed.addFields({ name: `${bandera} ${nombre}`, value: `${convertida.toFormat('h:mm a')} **${abbr}**`, inline: true });
+      embed.addFields({ name: `${bandera} ${nombre}`, value: `${convertida.toFormat('h:mm a')} **${convertida.offsetNameShort}**`, inline: true });
     }
 
     return interaction.reply({ embeds: [embed] });
@@ -129,31 +142,105 @@ client.on('interactionCreate', async (interaction) => {
 
   // ── /weather ──
   if (commandName === 'weather') {
-    const zona = interaction.options.getString('zone') || 'Limsa Lominsa';
+    const zonaInput = interaction.options.getString('zone') || 'Limsa Lominsa';
+    const resultado = getWeather(zonaInput);
 
-    const climas = [
-      'Clear Skies', 'Fair Skies', 'Clouds', 'Fog', 'Wind', 'Gales',
-      'Rain', 'Showers', 'Thunder', 'Thunderstorms', 'Dust Storms',
-      'Heat Waves', 'Snow', 'Blizzards', 'Gloom', 'Astromagnetic Storm',
-    ];
-
-    const iconos = {
-      'Clear Skies': '☀️', 'Fair Skies': '🌤️', 'Clouds': '☁️',
-      'Fog': '🌫️', 'Wind': '💨', 'Gales': '🌬️', 'Rain': '🌧️',
-      'Showers': '🌦️', 'Thunder': '⛈️', 'Thunderstorms': '🌩️',
-      'Dust Storms': '🌪️', 'Heat Waves': '🔥', 'Snow': '❄️',
-      'Blizzards': '🌨️', 'Gloom': '😶‍🌫️', 'Astromagnetic Storm': '🌌',
-    };
-
-    const clima = climas[Math.floor(Math.random() * climas.length)];
+    if (!resultado) {
+      const lista = KNOWN_ZONES.join(', ');
+      return interaction.reply({
+        content: `Zone **${zonaInput}** not found.\nAvailable zones: ${lista}`,
+        ephemeral: true,
+      });
+    }
 
     const embed = new EmbedBuilder()
       .setTitle('✦ Starcaller — Eorzea Weather')
-      .setDescription(`${iconos[clima]} Current weather in **${zona}**:\n\n# ${clima}`)
+      .setDescription(`${resultado.icon} Current weather in **${resultado.zone}**:\n\n# ${resultado.weather}`)
+      .setColor(0x9b59b6)
+      .setFooter({ text: `Changes in ~${resultado.minutesUntilNext} min • Starcaller • Into the Stars FC` });
+
+    return interaction.reply({ embeds: [embed] });
+  }
+
+  // ── /perfil ──
+  if (commandName === 'perfil') {
+    await interaction.deferReply();
+    const nombre   = interaction.options.getString('name');
+    const servidor = interaction.options.getString('server');
+
+    const busqueda = await buscarPersonaje(nombre, servidor);
+
+    if (busqueda.error === 'not_found') {
+      return interaction.editReply({ content: `⚠️ Character **${nombre}**${servidor ? ` on ${servidor}` : ''} not found on the Lodestone.` });
+    }
+    if (busqueda.error === 'multiple') {
+      return interaction.editReply({
+        content: `Multiple characters found for **${nombre}**. Please add the server:\n${busqueda.resultados.map(r => `• ${r}`).join('\n')}`,
+      });
+    }
+    if (busqueda.error === 'api_error') {
+      return interaction.editReply({ content: '⚠️ Could not reach the Lodestone right now. Try again later.' });
+    }
+
+    const perfil = await obtenerPerfil(busqueda.id);
+    if (!perfil) {
+      return interaction.editReply({ content: '⚠️ Could not load character data. Try again later.' });
+    }
+
+    let rangoFC = null;
+    if (perfil.fcId) rangoFC = await obtenerRangoFC(perfil.fcId, perfil.id);
+
+    const embed = new EmbedBuilder()
+      .setTitle(`✦ ${perfil.nombre}`)
       .setColor(0x9b59b6)
       .setFooter({ text: 'Starcaller • Into the Stars FC' });
 
-    return interaction.reply({ embeds: [embed] });
+    if (perfil.titulo)  embed.setDescription(`*${perfil.titulo}*`);
+    if (perfil.avatar)  embed.setThumbnail(perfil.avatar);
+
+    embed.addFields(
+      { name: '🌍 Server', value: perfil.dc ? `${perfil.servidor} (${perfil.dc})` : perfil.servidor, inline: true },
+      { name: '🧬 Race',   value: perfil.raza,                                                        inline: true },
+    );
+
+    if (perfil.job && perfil.jobNivel !== null) {
+      embed.addFields({ name: '⚔️ Active Job', value: `${perfil.job} Lv.${perfil.jobNivel}`, inline: true });
+    }
+
+    if (perfil.fcNombre) {
+      embed.addFields({
+        name:   '🏰 Free Company',
+        value:  rangoFC ? `${perfil.fcNombre}\nRank: **${rangoFC}**` : perfil.fcNombre,
+        inline: false,
+      });
+    }
+
+    return interaction.editReply({ embeds: [embed] });
+  }
+
+  // ── /fashionreport ──
+  if (commandName === 'fashionreport') {
+    await interaction.deferReply();
+    const reporte = await obtenerFashionReport();
+
+    if (!reporte) {
+      return interaction.editReply({ content: '⚠️ Could not fetch the Fashion Report right now. Try again later.' });
+    }
+
+    const semana = reporte.week ? ` — Week ${reporte.week}` : '';
+    const embed = new EmbedBuilder()
+      .setTitle(`✦ Starcaller — Fashion Report${semana}`)
+      .setDescription(
+        `**${reporte.title}**\n\n` +
+        `Score up to **100 points** at the Gold Saucer this week!\n\n` +
+        `[Full details on Reddit](${reporte.url})`
+      )
+      .setColor(0x9b59b6)
+      .setFooter({ text: 'Starcaller • Into the Stars FC' });
+
+    if (reporte.image) embed.setImage(reporte.image);
+
+    return interaction.editReply({ embeds: [embed] });
   }
 
   // ── /help ──
@@ -163,13 +250,15 @@ client.on('interactionCreate', async (interaction) => {
       .setColor(0x9b59b6)
       .setDescription('*Greetings, adventurer. Here is what I can do for you:*')
       .addFields(
-        { name: '/time [time] [zone]', value: 'Convert a time across multiple zones.\nEx: `/time 9PM PST`',   inline: false },
-        { name: '/server',             value: 'Check current FF14 server status.',                             inline: false },
-        { name: '/roll [sides]',       value: 'Roll a dice. Default d100.\nEx: `/roll 20`',                   inline: false },
-        { name: '/weather [zone]',     value: 'Check Eorzea weather.\nEx: `/weather Ul\'dah`',                inline: false },
-        { name: '/help',               value: 'Show this menu.',                                               inline: false },
+        { name: '/time [time] [zone]',  value: 'Convert a time across multiple zones.\nEx: `/time 9PM PST`',   inline: false },
+        { name: '/server',              value: 'Check current FF14 server status.',                              inline: false },
+        { name: '/roll [sides]',        value: 'Roll a dice. Default d100.\nEx: `/roll 20`',                    inline: false },
+        { name: '/weather [zone]',      value: 'Check Eorzea weather.\nEx: `/weather Ul\'dah`',                 inline: false },
+        { name: '/fashionreport',       value: 'Show the latest Fashion Report from Kaiyoko Star.',             inline: false },
+        { name: '/perfil [name] [server]', value: 'Look up an FF14 character profile.\nEx: `/perfil Zenos yae Galvus Balmung`', inline: false },
+        { name: '/help',                value: 'Show this menu.',                                                inline: false },
       )
-      .setFooter({ text: 'News and maintenance alerts are posted automatically • Starcaller' });
+      .setFooter({ text: 'News, maintenance and fashion report alerts are posted automatically • Starcaller' });
 
     return interaction.reply({ embeds: [embed] });
   }
@@ -248,11 +337,12 @@ client.on('guildMemberAdd', async (member) => {
     .setThumbnail(member.user.displayAvatarURL())
     .setFooter({ text: 'Starcaller • Into the Stars FC' });
 
-  canal.send({ embeds: [embed] });
+  await canal.send({ embeds: [embed] });
 });
 
 // ─── Anuncios automáticos ────────────────────────────────
 async function verificarNoticias() {
+  try {
   const canalNews        = client.channels.cache.get(process.env.CHANNEL_NEWS);
   const canalMaintenance = client.channels.cache.get(process.env.CHANNEL_MAINTENANCE);
 
@@ -298,14 +388,97 @@ async function verificarNoticias() {
       }
     }
   }
+
+  const canalUpdates = client.channels.cache.get(process.env.CHANNEL_UPDATES || process.env.CHANNEL_NEWS);
+  if (canalUpdates) {
+    const updates = await obtenerNoticias('updates');
+    if (updates.length > 0) {
+      const reciente = updates[0];
+      if (ultimoUpdateId === null) {
+        ultimoUpdateId = reciente.id;
+      } else if (reciente.id !== ultimoUpdateId) {
+        ultimoUpdateId = reciente.id;
+        const embed = new EmbedBuilder()
+          .setTitle('🔧 FF14 Update')
+          .setDescription(`**${reciente.title}**\n\n${reciente.description ?? '*No description available.*'}\n\n[Read on Lodestone](${reciente.url})`)
+          .setColor(0x3498db)
+          .setTimestamp()
+          .setFooter({ text: 'Starcaller • Auto Announcement' });
+        if (reciente.image) embed.setImage(reciente.image);
+        canalUpdates.send({ embeds: [embed] });
+      }
+    }
+  }
+
+  const canalNotices = client.channels.cache.get(process.env.CHANNEL_NOTICES || process.env.CHANNEL_NEWS);
+  if (canalNotices) {
+    const notices = await obtenerNoticias('notices');
+    if (notices.length > 0) {
+      const reciente = notices[0];
+      if (ultimoNoticeId === null) {
+        ultimoNoticeId = reciente.id;
+      } else if (reciente.id !== ultimoNoticeId) {
+        ultimoNoticeId = reciente.id;
+        const embed = new EmbedBuilder()
+          .setTitle('📢 FF14 Notice')
+          .setDescription(`**${reciente.title}**\n\n${reciente.description ?? '*No description available.*'}\n\n[Read on Lodestone](${reciente.url})`)
+          .setColor(0xe67e22)
+          .setTimestamp()
+          .setFooter({ text: 'Starcaller • Auto Announcement' });
+        if (reciente.image) embed.setImage(reciente.image);
+        canalNotices.send({ embeds: [embed] });
+      }
+    }
+  }
+  } catch (err) {
+    console.error('verificarNoticias error:', err.message);
+  }
+}
+
+// ─── Fashion Report automático ───────────────────────────
+async function verificarFashionReport() {
+  try {
+    const canal = client.channels.cache.get(process.env.CHANNEL_FASHION || process.env.CHANNEL_NEWS);
+    if (!canal) return;
+
+    const reporte = await obtenerFashionReport();
+    if (!reporte) return;
+
+    if (ultimoFashionId === null) {
+      ultimoFashionId = reporte.id;
+      return;
+    }
+
+    if (reporte.id === ultimoFashionId) return;
+
+    ultimoFashionId = reporte.id;
+    const semana = reporte.week ? ` — Week ${reporte.week}` : '';
+    const embed = new EmbedBuilder()
+      .setTitle(`✦ Fashion Report${semana} is here!`)
+      .setDescription(
+        `**${reporte.title}**\n\n` +
+        `Score up to **100 points** at the Gold Saucer this week!\n\n` +
+        `[Full details on Reddit](${reporte.url})`
+      )
+      .setColor(0x9b59b6)
+      .setTimestamp()
+      .setFooter({ text: 'Starcaller • Auto Announcement' });
+
+    if (reporte.image) embed.setImage(reporte.image);
+
+    canal.send({ embeds: [embed] });
+  } catch (err) {
+    console.error('verificarFashionReport error:', err.message);
+  }
 }
 
 // ─── Bot listo ───────────────────────────────────────────
 client.once('ready', () => {
   console.log(`✦ Starcaller online as ${client.user.tag}`);
   rotarStatus();
-  setInterval(rotarStatus,       15 * 60 * 1000);
-  setInterval(verificarNoticias, 30 * 60 * 1000);
+  setInterval(rotarStatus,             15 * 60 * 1000);
+  setInterval(verificarNoticias,       30 * 60 * 1000);
+  setInterval(verificarFashionReport,  60 * 60 * 1000);
 });
 
 client.login(process.env.DISCORD_TOKEN);

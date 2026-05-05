@@ -31,7 +31,8 @@ async function obtenerStatus() {
     const { data } = await axios.get(`${BASE_URL}/status`, {
       params: { region: 'na' }
     });
-    return data;
+    if (!Array.isArray(data) || data.length === 0) return null;
+    return data.filter(s => s && typeof s.title === 'string');
   } catch (error) {
     console.error('Error fetching status:', error.message);
     return null;

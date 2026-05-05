@@ -29,6 +29,7 @@ let ultimaNoticiaId       = null;
 let ultimoMantenimientoId = null;
 let ultimoUpdateId        = null;
 let ultimoNoticeId        = null;
+let fashionReportActual   = null;
 let ultimoFashionId       = null;
 
 const statusList = [
@@ -221,20 +222,16 @@ client.on('interactionCreate', async (interaction) => {
   // ── /fashionreport ──
   if (commandName === 'fashionreport') {
     await interaction.deferReply();
-    const reporte = await obtenerFashionReport();
+    const reporte = await obtenerFashionReport() ?? fashionReportActual;
 
     if (!reporte) {
-      return interaction.editReply({ content: '⚠️ Could not fetch the Fashion Report right now. Try again later.' });
+      return interaction.editReply({ content: '⚠️ No Fashion Report available yet this week. Check back on Friday!' });
     }
 
     const semana = reporte.week ? ` — Week ${reporte.week}` : '';
-    const embed = new EmbedBuilder()
+    const embed  = new EmbedBuilder()
       .setTitle(`✦ Starcaller — Fashion Report${semana}`)
-      .setDescription(
-        `**${reporte.title}**\n\n` +
-        `Score up to **100 points** at the Gold Saucer this week!\n\n` +
-        `[Full details on Reddit](${reporte.url})`
-      )
+      .setDescription(`**${reporte.title}**\n\nScore up to **100 points** at the Gold Saucer this week!\n\n[Full details on Reddit →](${reporte.url})`)
       .setColor(0x9b59b6)
       .setFooter({ text: 'Starcaller • Into the Stars FC' });
 
@@ -444,28 +441,21 @@ async function verificarFashionReport() {
     const reporte = await obtenerFashionReport();
     if (!reporte) return;
 
-    if (ultimoFashionId === null) {
-      ultimoFashionId = reporte.id;
-      return;
-    }
-
+    if (ultimoFashionId === null) { ultimoFashionId = reporte.id; return; }
     if (reporte.id === ultimoFashionId) return;
 
-    ultimoFashionId = reporte.id;
+    ultimoFashionId     = reporte.id;
+    fashionReportActual = reporte;
+
     const semana = reporte.week ? ` — Week ${reporte.week}` : '';
-    const embed = new EmbedBuilder()
+    const embed  = new EmbedBuilder()
       .setTitle(`✦ Fashion Report${semana} is here!`)
-      .setDescription(
-        `**${reporte.title}**\n\n` +
-        `Score up to **100 points** at the Gold Saucer this week!\n\n` +
-        `[Full details on Reddit](${reporte.url})`
-      )
+      .setDescription(`**${reporte.title}**\n\nScore up to **100 points** at the Gold Saucer this week!\n\n[Full details on Reddit →](${reporte.url})`)
       .setColor(0x9b59b6)
       .setTimestamp()
       .setFooter({ text: 'Starcaller • Auto Announcement' });
 
     if (reporte.image) embed.setImage(reporte.image);
-
     canal.send({ embeds: [embed] });
   } catch (err) {
     console.error('verificarFashionReport error:', err.message);

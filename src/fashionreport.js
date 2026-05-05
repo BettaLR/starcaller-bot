@@ -1,42 +1,51 @@
 const axios = require('axios');
 
-const REDDIT_URL = 'https://www.reddit.com/user/Kaiyoko_Star/submitted.json';
+const HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (compatible; StarcallerBot/1.0; +https://github.com)',
+};
+
+const ENDPOINTS = [
+  'https://www.reddit.com/user/Kaiyoko_Star/submitted.json',
+  'https://www.reddit.com/r/ffxiv/search.json?q=title%3A%22Fashion+Report%22+author%3AKaiyoko_Star&sort=new&restrict_sr=1',
+];
+
+async function fetchPosts(url) {
+  const { data } = await axios.get(url, {
+    params: url.includes('search') ? { limit: 5 } : { limit: 5, sort: 'new' },
+    headers: HEADERS,
+    timeout: 8000,
+  });
+  return (data?.data?.children ?? []).map(p => p.data);
+}
 
 async function obtenerFashionReport() {
-  try {
-    const { data } = await axios.get(REDDIT_URL, {
-      params: { limit: 5, sort: 'new' },
-      headers: { 'User-Agent': 'StarcallerBot/1.0 (Discord bot for FFXIV FC Into the Stars)' },
-    });
+  for (const url of ENDPOINTS) {
+    try {
+      const posts = await fetchPosts(url);
+      const post  = posts.find(p => p.title.toLowerCase().includes('fashion report'));
+      if (!post) continue;
 
-    const posts = data?.data?.children ?? [];
-    const post = posts
-      .map(p => p.data)
-      .find(p => p.title.toLowerCase().includes('fashion report'));
+      let image = null;
+      if (post.url && /\.(jpg|jpeg|png|gif|webp)$/i.test(post.url)) {
+        image = post.url;
+      } else if (post.preview?.images?.[0]?.source?.url) {
+        image = post.preview.images[0].source.url.replace(/&amp;/g, '&');
+      }
 
-    if (!post) return null;
+      const weekMatch = post.title.match(/week\s+(\d+)/i);
 
-    // Prefer direct image URL; fall back to Reddit preview (HTML-decoded)
-    let image = null;
-    if (post.url && /\.(jpg|jpeg|png|gif|webp)$/i.test(post.url)) {
-      image = post.url;
-    } else if (post.preview?.images?.[0]?.source?.url) {
-      image = post.preview.images[0].source.url.replace(/&amp;/g, '&');
+      return {
+        id:    post.id,
+        title: post.title,
+        url:   `https://reddit.com${post.permalink}`,
+        image,
+        week:  weekMatch ? weekMatch[1] : null,
+      };
+    } catch (err) {
+      console.error(`Fashion report fetch failed (${url}):`, err.message);
     }
-
-    const weekMatch = post.title.match(/week\s+(\d+)/i);
-
-    return {
-      id:    post.id,
-      title: post.title,
-      url:   `https://reddit.com${post.permalink}`,
-      image,
-      week:  weekMatch ? weekMatch[1] : null,
-    };
-  } catch (err) {
-    console.error('Error fetching fashion report:', err.message);
-    return null;
   }
+  return null;
 }
 
 module.exports = { obtenerFashionReport };

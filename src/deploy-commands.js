@@ -1,7 +1,7 @@
 require('dotenv').config();
 const { REST, Routes, ApplicationCommandOptionType, ChannelType } = require('discord.js');
 
-const TIPOS_CANAL = [
+const CHANNEL_TYPES = [
   { name: 'News',             value: 'news' },
   { name: 'Maintenance',      value: 'maintenance' },
   { name: 'Updates',          value: 'updates' },
@@ -24,7 +24,7 @@ const commands = [
         description: 'Set the channel for a feature',
         type: ApplicationCommandOptionType.Subcommand,
         options: [
-          { name: 'type', description: 'What to configure', type: ApplicationCommandOptionType.String, required: true, choices: TIPOS_CANAL },
+          { name: 'type', description: 'What to configure', type: ApplicationCommandOptionType.String, required: true, choices: CHANNEL_TYPES },
           { name: 'channel', description: 'Channel to use', type: ApplicationCommandOptionType.Channel, required: true, channel_types: [ChannelType.GuildText, ChannelType.GuildAnnouncement] },
         ],
       },
@@ -33,7 +33,7 @@ const commands = [
         description: 'Reset a feature to its default channel',
         type: ApplicationCommandOptionType.Subcommand,
         options: [
-          { name: 'type', description: 'What to reset', type: ApplicationCommandOptionType.String, required: true, choices: TIPOS_CANAL },
+          { name: 'type', description: 'What to reset', type: ApplicationCommandOptionType.String, required: true, choices: CHANNEL_TYPES },
         ],
       },
       {
@@ -88,7 +88,7 @@ const commands = [
     ],
   },
   {
-    name: 'perfil',
+    name: 'profile',
     description: 'Look up an FF14 character profile from the Lodestone',
     options: [
       {

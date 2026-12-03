@@ -12,13 +12,13 @@ const CACHE_MS = 15 * 60 * 1000;
 let cache = { data: null, at: 0 };
 
 // Item details (icon, where to get it) never change, so each item is fetched only once.
-const itemsCache = new Map();
+const itemCache = new Map();
 
-function normalizar(raw) {
+function normalize(raw) {
   const opts = raw?.lastOptions;
   if (!opts?.week) return null;
 
-  const limpiarDyes = (dyes) => Object.fromEntries(
+  const cleanDyes = (dyes) => Object.fromEntries(
     Object.entries(dyes ?? {}).filter(([k, v]) => !k.startsWith('_') && v)
   );
 
@@ -29,7 +29,7 @@ function normalizar(raw) {
     hints:  (opts.hints ?? []).filter(h => h?.hint && h?.slot),
     easy100: {
       items: (raw.easy100?.itemPairs ?? []).filter(i => i?.name),
-      dyes:  limpiarDyes(raw.easy100?.dyes),
+      dyes:  cleanDyes(raw.easy100?.dyes),
     },
     links: {
       site:        SITE,
@@ -39,10 +39,10 @@ function normalizar(raw) {
   };
 }
 
-async function obtenerItem(nombre) {
-  if (itemsCache.has(nombre)) return itemsCache.get(nombre);
+async function getItem(name) {
+  if (itemCache.has(name)) return itemCache.get(name);
   try {
-    const { data } = await axios.get(ITEM_URL, { params: { name: nombre }, timeout: 10000, headers: HEADERS });
+    const { data } = await axios.get(ITEM_URL, { params: { name }, timeout: 10000, headers: HEADERS });
     if (!data?.found) return null; // don't cache misses: the site may add the item later
     const item = {
       icon:      data.iconUrl ?? null,
@@ -50,29 +50,29 @@ async function obtenerItem(nombre) {
       lodestone: data.lodestoneUrl ?? null,
       sections:  Array.isArray(data.sections) ? data.sections : [],
     };
-    itemsCache.set(nombre, item);
+    itemCache.set(name, item);
     return item;
   } catch (err) {
-    console.error(`Fashion item fetch error (${nombre}):`, err.message);
+    console.error(`Fashion item fetch error (${name}):`, err.message);
     return null;
   }
 }
 
-async function obtenerFashionReport({ forzar = false } = {}) {
-  if (!forzar && cache.data && Date.now() - cache.at < CACHE_MS) return cache.data;
+async function getFashionReport({ force = false } = {}) {
+  if (!force && cache.data && Date.now() - cache.at < CACHE_MS) return cache.data;
 
   try {
     const { data } = await axios.get(API_URL, { timeout: 10000, headers: HEADERS });
-    const reporte = normalizar(data);
-    if (!reporte) {
+    const report = normalize(data);
+    if (!report) {
       console.error('Fashion report: unexpected response format from fashionreportxiv.com');
       return cache.data; // keep serving the last good one
     }
     // attach icon + acquisition info to each Easy 100 item (null if unavailable)
-    await Promise.all(reporte.easy100.items.map(async (it) => { it.detalle = await obtenerItem(it.name); }));
+    await Promise.all(report.easy100.items.map(async (it) => { it.details = await getItem(it.name); }));
 
-    cache = { data: reporte, at: Date.now() };
-    return reporte;
+    cache = { data: report, at: Date.now() };
+    return report;
   } catch (err) {
     console.error('Fashion report fetch error:', err.message);
     return cache.data;
@@ -80,6 +80,6 @@ async function obtenerFashionReport({ forzar = false } = {}) {
 }
 
 // Last report fetched, without making a request (used for the bot's status)
-const reporteEnCache = () => cache.data;
+const getCachedReport = () => cache.data;
 
-module.exports = { obtenerFashionReport, reporteEnCache };
+module.exports = { getFashionReport, getCachedReport };

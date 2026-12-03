@@ -30,14 +30,14 @@ const api = axios.create({
 (async () => {
   try {
     const { data } = await api.get('/emojis');
-    const existentes = new Set((data.items ?? []).map(e => e.name));
+    const existing = new Set((data.items ?? []).map(e => e.name));
 
-    for (const [nombre, ruta] of Object.entries(ICONS)) {
-      if (existentes.has(nombre)) { console.log(`= ${nombre} already exists`); continue; }
-      const img = await axios.get(BASE + ruta, { responseType: 'arraybuffer', timeout: 15000 });
+    for (const [name, iconPath] of Object.entries(ICONS)) {
+      if (existing.has(name)) { console.log(`= ${name} already exists`); continue; }
+      const img = await axios.get(BASE + iconPath, { responseType: 'arraybuffer', timeout: 15000 });
       const image = `data:image/png;base64,${Buffer.from(img.data).toString('base64')}`;
-      await api.post('/emojis', { name: nombre, image });
-      console.log(`+ ${nombre} uploaded`);
+      await api.post('/emojis', { name, image });
+      console.log(`+ ${name} uploaded`);
     }
     console.log('✦ Done. Restart the bot (or wait for the next deploy) so it picks up new emojis.');
   } catch (err) {

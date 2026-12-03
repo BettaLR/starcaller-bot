@@ -7,7 +7,7 @@ const path = require('path');
 const CONFIG_PATH = process.env.CONFIG_PATH || path.join(__dirname, '..', 'data', 'config.json');
 
 // key → { label shown in Discord, env fallback, fallback to another key }
-const CANALES = {
+const CHANNELS = {
   news:        { label: 'News',             env: 'CHANNEL_NEWS' },
   maintenance: { label: 'Maintenance',      env: 'CHANNEL_MAINTENANCE' },
   updates:     { label: 'Updates',          env: 'CHANNEL_UPDATES', fallback: 'news' },
@@ -18,47 +18,47 @@ const CANALES = {
   welcome:     { label: 'Welcome messages', env: 'CHANNEL_WELCOME' },
 };
 
-let datos = { channels: {} };
+let data = { channels: {} };
 
-function cargar() {
+function load() {
   try {
-    datos = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
-    datos.channels ??= {};
+    data = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+    data.channels ??= {};
     console.log(`Config loaded from ${CONFIG_PATH}`);
   } catch (err) {
     if (err.code !== 'ENOENT') console.error('Could not read config, using .env values:', err.message);
   }
 }
 
-function guardar() {
+function save() {
   fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
   // write to a temp file first so a crash mid-write can't corrupt the config
   const tmp = `${CONFIG_PATH}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(datos, null, 2));
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
   fs.renameSync(tmp, CONFIG_PATH);
 }
 
 // Channel ID for a key: /config value → .env value → fallback key → null
-function canal(clave) {
-  const def = CANALES[clave];
-  const id = datos.channels[clave] || process.env[def.env];
+function channel(key) {
+  const def = CHANNELS[key];
+  const id = data.channels[key] || process.env[def.env];
   if (id) return id;
-  return def.fallback ? canal(def.fallback) : null;
+  return def.fallback ? channel(def.fallback) : null;
 }
 
 // Where the effective value comes from, for /config view
-function origen(clave) {
-  if (datos.channels[clave]) return 'config';
-  if (process.env[CANALES[clave].env]) return 'env';
-  return CANALES[clave].fallback && canal(clave) ? 'fallback' : 'none';
+function source(key) {
+  if (data.channels[key]) return 'config';
+  if (process.env[CHANNELS[key].env]) return 'env';
+  return CHANNELS[key].fallback && channel(key) ? 'fallback' : 'none';
 }
 
-function setCanal(clave, id) {
-  if (id) datos.channels[clave] = id;
-  else delete datos.channels[clave];
-  guardar();
+function setChannel(key, id) {
+  if (id) data.channels[key] = id;
+  else delete data.channels[key];
+  save();
 }
 
-cargar();
+load();
 
-module.exports = { CANALES, canal, origen, setCanal, CONFIG_PATH };
+module.exports = { CHANNELS, channel, source, setChannel, CONFIG_PATH };

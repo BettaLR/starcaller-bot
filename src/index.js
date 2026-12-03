@@ -272,7 +272,7 @@ async function manejarInteraccion(interaction) {
       return interaction.editReply({ content: '⚠️ Could not load the Fashion Report right now. Try again later or check https://fashionreportxiv.com/' });
     }
 
-    return interaction.editReply({ embeds: [embedFashion(reporte, false)] });
+    return interaction.editReply({ embeds: embedsFashion(reporte, false) });
   }
 
   // ── /help ──
@@ -522,15 +522,73 @@ async function verificarNoticias() {
 let ultimoFashionId = null;
 let fashionEnCurso  = false; // avoids double posts if /config and the hourly check overlap
 
-const SLOT_EMOJI = {
-  weapon: '⚔️', head: '🎩', body: '👘', hands: '🧤', legs: '👖', feet: '👢',
-  ears: '💎', earrings: '💎', neck: '📿', necklace: '📿', wrist: '⌚', wrists: '⌚', bracelet: '⌚', ring: '💍', rings: '💍',
-};
-const slotNombre = s => `${SLOT_EMOJI[s.toLowerCase()] ?? '✦'} ${s.charAt(0).toUpperCase()}${s.slice(1)}`;
+// In-game gear slot icons, uploaded as the bot's own emojis with `npm run upload-emojis`.
+// Loaded by name at startup; if one is missing we fall back to a plain emoji.
+let emojisApp = new Map();
+async function cargarEmojis() {
+  try {
+    const emojis = await client.application.emojis.fetch();
+    emojisApp = new Map(emojis.map(e => [e.name, e.toString()]));
+  } catch (err) {
+    console.error('Could not load application emojis:', err.message);
+  }
+}
 
-function embedFashion(reporte, auto) {
+const SLOT_ALIAS = {
+  'main hand': 'weapon', 'off hand': 'weapon', ears: 'ear', earring: 'ear', earrings: 'ear',
+  necklace: 'neck', wrists: 'wrist', bracelet: 'wrist', bracelets: 'wrist', rings: 'ring', left_ring: 'ring',
+};
+const SLOT_FALLBACK = {
+  weapon: '⚔️', head: '🎩', body: '👘', hands: '🧤', legs: '👖', feet: '👢', ear: '💎', neck: '📿', wrist: '⌚', ring: '💍',
+};
+const slotClave = s => { const k = s.toLowerCase(); return SLOT_ALIAS[k] ?? k; };
+const slotIcono = s => emojisApp.get(`fr_${slotClave(s)}`) ?? SLOT_FALLBACK[slotClave(s)] ?? '✦';
+const slotNombre = s => `${slotIcono(s)} ${s.charAt(0).toUpperCase()}${s.slice(1)}`;
+const gil = n => `${Number(n).toLocaleString('en-US')} gil`;
+
+// Short "how to get it" summary from the site's item data
+function comoObtener(sections) {
+  const lineas = [];
+  for (const s of sections) {
+    const v = s.vendors?.[0];
+    const donde = v ? ` — ${v.name}${v.loc ? `, ${v.loc}` : ''}` : '';
+    switch (s.type) {
+      case 'market': lineas.push('**Market Board**'); break;
+      case 'vendor': lineas.push(`**Vendor:** ${s.price ? gil(s.price) : ''}${donde}`); break;
+      case 'quest':  lineas.push(`**Quest:** ${(s.quests ?? []).join(', ')}${s.price && v ? ` (then ${gil(s.price)} from ${v.name})` : ''}`); break;
+      case 'barter': lineas.push(`**Exchange:** ${s.currencyAmount ?? ''}× ${s.currencyName ?? 'tokens'}${donde}`); break;
+      case 'craft': {
+        const r = s.recipes?.[0];
+        if (r) lineas.push(`**Craft:** ${r.job} Lv.${r.level}`);
+        break;
+      }
+      default: lineas.push(`**${s.type.charAt(0).toUpperCase()}${s.type.slice(1)}**`);
+    }
+  }
+  return lineas.slice(0, 4).join('\n');
+}
+
+// One small card per Easy 100 item: icon, slot, how to get it, links
+function tarjetaPrenda(it) {
+  const d = it.detalle;
+  const card = new EmbedBuilder().setColor(COLOR.brillante).setTitle(it.name.slice(0, 256));
+  if (d?.garland) card.setURL(d.garland);
+  if (d?.icon)    card.setThumbnail(d.icon);
+
+  const partes = [slotNombre(it.slot)];
+  const obtener = d ? comoObtener(d.sections) : '';
+  if (obtener) partes.push(obtener);
+  const links = [];
+  if (d?.garland)   links.push(`[Garland Tools](${d.garland})`);
+  if (d?.lodestone) links.push(`[Lodestone](${d.lodestone})`);
+  if (links.length) partes.push(links.join(' • '));
+  return card.setDescription(partes.join('\n\n').slice(0, 4096));
+}
+
+// Returns the list of embeds for one message: the report + one card per Easy 100 item
+function embedsFashion(reporte, auto) {
   const embed = embedBase(COLOR.brillante)
-    .setTitle(auto ? `👗 Fashion Report — Week ${reporte.week} is here!` : `👗 Fashion Report — Week ${reporte.week}`)
+    .setTitle(auto ? `Fashion Report — Week ${reporte.week} is here!` : `Fashion Report — Week ${reporte.week}`)
     .setURL(reporte.links.site)
     .setDescription(`## ${reporte.title}\nScore up to **100 points** at the Gold Saucer this week!`)
     .setFooter(pie(`Data from fashionreportxiv.com by Kaiyoko Star • ${FC_NOMBRE}`));
@@ -538,32 +596,31 @@ function embedFashion(reporte, auto) {
 
   if (reporte.hints.length > 0) {
     embed.addFields({
-      name:  '📜 Hints',
+      name:  'Hints',
       value: reporte.hints.map(h => `${slotNombre(h.slot)}: **${h.hint}**`).join('\n').slice(0, 1024),
-    });
-  }
-
-  if (reporte.easy100.items.length > 0) {
-    embed.addFields({
-      name:  '💯 Easy 100',
-      value: reporte.easy100.items.map(i => `${slotNombre(i.slot)}: ${i.name}`).join('\n').slice(0, 1024),
     });
   }
 
   const dyes = Object.entries(reporte.easy100.dyes);
   if (dyes.length > 0) {
+    const iconoTinte = emojisApp.get('fr_dye') ?? '🎨';
     embed.addFields({
-      name:  '🎨 Dyes',
-      value: dyes.map(([slot, dye]) => `${slotNombre(slot)}: ${dye}`).join('\n').slice(0, 1024),
+      name:  'Dyes',
+      value: dyes.map(([slot, dye]) => `${slotNombre(slot)}: ${iconoTinte} ${dye}`).join('\n').slice(0, 1024),
     });
+  }
+
+  if (reporte.easy100.items.length > 0) {
+    embed.addFields({ name: 'Easy 100', value: 'Wear these pieces for an easy 100 points ↓' });
   }
 
   const links = [`[Fashion Report XIV](${reporte.links.site})`];
   if (reporte.links.theorycraft) links.push(`[Theorycraft](${reporte.links.theorycraft})`);
   if (reporte.links.results)     links.push(`[Results](${reporte.links.results})`);
-  embed.addFields({ name: '🔗 Links', value: links.join(' • ') });
+  embed.addFields({ name: 'Links', value: links.join(' • ') });
 
-  return embed;
+  // Discord allows up to 10 embeds per message
+  return [embed, ...reporte.easy100.items.slice(0, 9).map(tarjetaPrenda)];
 }
 
 async function verificarFashionReport() {
@@ -588,7 +645,7 @@ async function verificarFashionReport() {
     }
     if (reporte.id === ultimoFashionId) return;
 
-    await canal.send({ embeds: [embedFashion(reporte, true)] });
+    await canal.send({ embeds: embedsFashion(reporte, true) });
     ultimoFashionId = reporte.id;
   } catch (err) {
     console.error('verificarFashionReport error:', err.message);
@@ -604,6 +661,7 @@ client.once('clientReady', async () => {
   for (const guild of client.guilds.cache.values()) {
     await guild.members.fetch().catch(err => console.error('Member fetch failed:', err.message));
   }
+  await cargarEmojis();
   rotarStatus();
   // run once now so the "seen" state is seeded at boot, not 30-60 min later
   verificarNoticias();

@@ -5,7 +5,8 @@ const BASE_URL = 'https://lodestonenews.com/news';
 async function obtenerNoticias(categoria = 'topics') {
   try {
     const { data } = await axios.get(`${BASE_URL}/${categoria}`, {
-      params: { region: 'na' }
+      params: { region: 'na' },
+      timeout: 10000,
     });
     return data.slice(0, 3);
   } catch (error) {
@@ -17,7 +18,8 @@ async function obtenerNoticias(categoria = 'topics') {
 async function obtenerMantenimiento() {
   try {
     const { data } = await axios.get(`${BASE_URL}/maintenance`, {
-      params: { region: 'na' }
+      params: { region: 'na' },
+      timeout: 10000,
     });
     return data.slice(0, 3);
   } catch (error) {
@@ -29,7 +31,8 @@ async function obtenerMantenimiento() {
 async function obtenerStatus() {
   try {
     const { data } = await axios.get(`${BASE_URL}/status`, {
-      params: { region: 'na' }
+      params: { region: 'na' },
+      timeout: 10000,
     });
     if (!Array.isArray(data) || data.length === 0) return null;
     return data.filter(s => s && typeof s.title === 'string');

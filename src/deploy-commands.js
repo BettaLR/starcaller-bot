@@ -1,7 +1,48 @@
 require('dotenv').config();
-const { REST, Routes, ApplicationCommandOptionType } = require('discord.js');
+const { REST, Routes, ApplicationCommandOptionType, ChannelType } = require('discord.js');
+
+const TIPOS_CANAL = [
+  { name: 'News',             value: 'news' },
+  { name: 'Maintenance',      value: 'maintenance' },
+  { name: 'Updates',          value: 'updates' },
+  { name: 'Notices',          value: 'notices' },
+  { name: 'Fashion Report',   value: 'fashion' },
+  { name: 'Bot commands',     value: 'bot' },
+  { name: 'Spoiler roles',    value: 'roles' },
+  { name: 'Welcome messages', value: 'welcome' },
+];
 
 const commands = [
+  {
+    name: 'config',
+    description: 'Configure which channels Starcaller uses (Manage Server only)',
+    default_member_permissions: '32', // Manage Server
+    dm_permission: false,
+    options: [
+      {
+        name: 'channel',
+        description: 'Set the channel for a feature',
+        type: ApplicationCommandOptionType.Subcommand,
+        options: [
+          { name: 'type', description: 'What to configure', type: ApplicationCommandOptionType.String, required: true, choices: TIPOS_CANAL },
+          { name: 'channel', description: 'Channel to use', type: ApplicationCommandOptionType.Channel, required: true, channel_types: [ChannelType.GuildText, ChannelType.GuildAnnouncement] },
+        ],
+      },
+      {
+        name: 'clear',
+        description: 'Reset a feature to its default channel',
+        type: ApplicationCommandOptionType.Subcommand,
+        options: [
+          { name: 'type', description: 'What to reset', type: ApplicationCommandOptionType.String, required: true, choices: TIPOS_CANAL },
+        ],
+      },
+      {
+        name: 'view',
+        description: 'Show the current channel configuration',
+        type: ApplicationCommandOptionType.Subcommand,
+      },
+    ],
+  },
   {
     name: 'time',
     description: 'Convert a time across multiple timezones',
@@ -41,18 +82,8 @@ const commands = [
         description: 'Number of sides (default: 100)',
         type: ApplicationCommandOptionType.Integer,
         required: false,
-      },
-    ],
-  },
-  {
-    name: 'weather',
-    description: 'Check current Eorzea weather',
-    options: [
-      {
-        name: 'zone',
-        description: 'Eorzea zone (e.g. Ul\'dah, Limsa Lominsa)',
-        type: ApplicationCommandOptionType.String,
-        required: false,
+        min_value: 2,
+        max_value: 1000,
       },
     ],
   },
@@ -76,7 +107,7 @@ const commands = [
   },
   {
     name: 'fashionreport',
-    description: 'Show the latest FF14 Fashion Report from Kaiyoko Star',
+    description: "Show this week's Fashion Report (hints, easy 100, dyes)",
   },
   {
     name: 'help',
@@ -85,6 +116,8 @@ const commands = [
   {
     name: 'setup-roles',
     description: 'Post the spoiler role selection message (Admin only)',
+    default_member_permissions: '8', // Administrator — hides the command from everyone else
+    dm_permission: false,
   },
 ];
 

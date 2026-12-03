@@ -3,13 +3,14 @@ primary_region = 'lhr'
 
 [build]
 
-[http_service]
-  internal_port = 8080
-  force_https = true
-  auto_stop_machines = 'off'
-  auto_start_machines = true
-  min_machines_running = 1
-  processes = ['app']
+[env]
+  CONFIG_PATH = '/data/config.json'
+
+# Persistent disk so /config settings survive deploys and restarts.
+# Create it once with:  fly volumes create starcaller_data --size 1 --region lhr
+[mounts]
+  source = 'starcaller_data'
+  destination = '/data'
 
 [[vm]]
   memory = '256mb'

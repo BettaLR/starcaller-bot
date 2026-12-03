@@ -1,20 +1,41 @@
 require('dotenv').config();
-const { Client, GatewayIntentBits, EmbedBuilder, ActivityType, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const { Client, GatewayIntentBits, EmbedBuilder, ActivityType, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits } = require('discord.js');
 const { DateTime } = require('luxon');
 const { zonas } = require('./zonas');
 const { obtenerNoticias, obtenerMantenimiento, obtenerStatus } = require('./noticias');
-const { getWeather, KNOWN_ZONES } = require('./weather');
-const { obtenerFashionReport } = require('./fashionreport');
-const { buscarPersonaje, obtenerPerfil, obtenerRangoFC } = require('./perfil');
+const { obtenerFashionReport, reporteEnCache } = require('./fashionreport');
+const { buscarPersonaje, obtenerPerfil } = require('./perfil');
+const config = require('./config');
 
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.MessageContent,
-    GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildMembers, // needed for guildMemberAdd (welcome message)
   ]
 });
+
+const EPHEMERAL = MessageFlags.Ephemeral;
+// ── Look & feel: Starcaller is the FC's receptionist, colors are gold ──
+const COLOR = {
+  oro:       0xD4AF37, // main gold
+  ambar:     0xE0A526, // updates
+  claro:     0xF1C75B, // notices
+  brillante: 0xFFD700, // fashion report, critical rolls
+  alerta:    0xE74C3C, // maintenance, server down
+  ok:        0x2ECC71, // server up
+};
+const FC_NOMBRE  = 'Into the Stars FC';
+const AUTO_TEXTO = `${FC_NOMBRE} • Pinned to the board by the front desk`;
+
+const pie = (text) => ({ text, iconURL: client.user?.displayAvatarURL() });
+
+// Every embed carries Starcaller's "signature" on top and the FC footer below.
+function embedBase(color = COLOR.oro) {
+  return new EmbedBuilder()
+    .setAuthor({ name: 'Starcaller • Front Desk', iconURL: client.user?.displayAvatarURL() })
+    .setColor(color)
+    .setFooter(pie(FC_NOMBRE));
+}
 
 const ZONAS_ORIGEN = {
   'PST': 'America/Los_Angeles',
@@ -25,28 +46,69 @@ const ZONAS_ORIGEN = {
   'CET': 'Europe/Madrid',
 };
 
-let ultimaNoticiaId       = null;
-let ultimoMantenimientoId = null;
-let ultimoUpdateId        = null;
-let ultimoNoticeId        = null;
-let fashionReportActual   = null;
-let ultimoFashionId       = null;
-
-const statusList = [
-  { text: 'over Eorzea',         type: ActivityType.Watching  },
-  { text: 'the stars align',     type: ActivityType.Watching  },
-  { text: '/help',               type: ActivityType.Listening },
-  { text: 'Into the Stars FC',   type: ActivityType.Watching  },
-  { text: 'Patch 7.x dropping?', type: ActivityType.Watching  },
+// ─── Estado (custom status, rotates every 15 min) ───────
+const ESTADOS_FIJOS = [
+  '☕ Brewing tea at the front desk',
+  "📜 Sorting the FC's paperwork",
+  '🗂️ Filing adventurer records',
+  '🔔 Ring the bell if you need me · /help',
+  '✦ Into the Stars FC · Front Desk',
 ];
 
+// Real (non-bot) members across the server(s). Members are fetched once at boot;
+// joins/leaves keep the cache up to date thanks to the GuildMembers intent.
+function contarAventureros() {
+  let total = 0;
+  for (const guild of client.guilds.cache.values()) {
+    const humanos = guild.members.cache.filter(m => !m.user.bot).size;
+    total += humanos || guild.memberCount;
+  }
+  return total;
+}
+
+// FFXIV weekly reset: Tuesday 08:00 UTC
+function tiempoHastaReset() {
+  const ahora = new Date();
+  const reset = new Date(Date.UTC(ahora.getUTCFullYear(), ahora.getUTCMonth(), ahora.getUTCDate(), 8));
+  reset.setUTCDate(reset.getUTCDate() + ((2 - reset.getUTCDay() + 7) % 7));
+  if (reset <= ahora) reset.setUTCDate(reset.getUTCDate() + 7);
+  const horas = Math.floor((reset - ahora) / 3_600_000);
+  return horas >= 24 ? `${Math.floor(horas / 24)}d ${horas % 24}h` : `${horas}h`;
+}
+
+function estadosDinamicos() {
+  const lista = [`⏳ Weekly reset in ${tiempoHastaReset()}`];
+  const n = contarAventureros();
+  if (n > 0) lista.push(`✦ Keeping watch over ${n} adventurer${n === 1 ? '' : 's'}`);
+  const fr = reporteEnCache();
+  if (fr) lista.push(`👗 Fashion Report week ${fr.week} is on the board`);
+  return lista;
+}
+
+let ultimoEstado = null;
 function rotarStatus() {
-  const s = statusList[Math.floor(Math.random() * statusList.length)];
-  client.user.setActivity(s.text, { type: s.type });
+  const opciones = [...ESTADOS_FIJOS, ...estadosDinamicos()].filter(e => e !== ultimoEstado);
+  ultimoEstado = opciones[Math.floor(Math.random() * opciones.length)];
+  client.user.setPresence({
+    activities: [{ name: 'Custom Status', type: ActivityType.Custom, state: ultimoEstado }],
+  });
 }
 
 // ─── Slash Commands ──────────────────────────────────────
 client.on('interactionCreate', async (interaction) => {
+  try {
+    await manejarInteraccion(interaction);
+  } catch (err) {
+    console.error(`Interaction error (${interaction.commandName ?? interaction.customId}):`, err);
+    const msg = { content: '⚠️ Something went wrong. Please try again later.', flags: EPHEMERAL };
+    try {
+      if (interaction.deferred || interaction.replied) await interaction.editReply({ content: msg.content, embeds: [], components: [] });
+      else if (interaction.isRepliable()) await interaction.reply(msg);
+    } catch { /* interaction expired, nothing else to do */ }
+  }
+});
+
+async function manejarInteraccion(interaction) {
 
   // ── Botones de roles ──
   if (interaction.isButton() && interaction.customId.startsWith('role_')) {
@@ -54,49 +116,59 @@ client.on('interactionCreate', async (interaction) => {
     const role = interaction.guild.roles.cache.find(r => r.name === roleName);
 
     if (!role) {
-      return interaction.reply({ content: `⚠️ Role **${roleName}** not found. Please contact an admin.`, ephemeral: true });
+      return interaction.reply({ content: `⚠️ Role **${roleName}** not found. Please contact an admin.`, flags: EPHEMERAL });
     }
 
     const member = interaction.member;
-    if (member.roles.cache.has(role.id)) {
-      await member.roles.remove(role);
-      return interaction.reply({ content: `✦ Removed the **${roleName}** role.`, ephemeral: true });
-    } else {
+    try {
+      if (member.roles.cache.has(role.id)) {
+        await member.roles.remove(role);
+        return interaction.reply({ content: `✦ Removed the **${roleName}** role.`, flags: EPHEMERAL });
+      }
       await member.roles.add(role);
-      return interaction.reply({ content: `✦ You now have the **${roleName}** role! Beware of spoilers ahead.`, ephemeral: true });
+      return interaction.reply({ content: `✦ You now have the **${roleName}** role! Beware of spoilers ahead.`, flags: EPHEMERAL });
+    } catch (err) {
+      console.error(`Role toggle failed for ${roleName}:`, err.message);
+      return interaction.reply({
+        content: `⚠️ I couldn't update the **${roleName}** role. An admin needs to check that I have **Manage Roles** and that my role is above it.`,
+        flags: EPHEMERAL,
+      });
     }
   }
 
   if (!interaction.isChatInputCommand()) return;
 
-  if (process.env.CHANNEL_BOT && interaction.channelId !== process.env.CHANNEL_BOT) {
+  const { commandName } = interaction;
+
+  // /config works from any channel, so admins can always fix a wrong setting
+  if (commandName === 'config') return comandoConfig(interaction);
+
+  const canalBot = config.canal('bot');
+  if (canalBot && interaction.channelId !== canalBot) {
     return interaction.reply({
-      content: `Commands can only be used in <#${process.env.CHANNEL_BOT}>.`,
-      ephemeral: true,
+      content: `Commands can only be used in <#${canalBot}>.`,
+      flags: EPHEMERAL,
     });
   }
 
-  const { commandName } = interaction;
-
   // ── /time ──
   if (commandName === 'time') {
-    const horaStr = interaction.options.getString('time');
+    const horaStr = interaction.options.getString('time').trim();
     const zonaStr = interaction.options.getString('zone');
     const zonaOrigen = ZONAS_ORIGEN[zonaStr];
 
-    let dt = DateTime.fromFormat(horaStr.toUpperCase(), 'ha',    { zone: zonaOrigen });
-    if (!dt.isValid) dt = DateTime.fromFormat(horaStr.toUpperCase(), 'h:mma', { zone: zonaOrigen });
-    if (!dt.isValid) dt = DateTime.fromFormat(horaStr,           'H:mm',  { zone: zonaOrigen });
+    const limpio = horaStr.toUpperCase().replace(/\s+/g, ''); // "9:30 pm" -> "9:30PM"
+    let dt = DateTime.fromFormat(limpio, 'ha',    { zone: zonaOrigen });
+    if (!dt.isValid) dt = DateTime.fromFormat(limpio, 'h:mma', { zone: zonaOrigen });
+    if (!dt.isValid) dt = DateTime.fromFormat(limpio, 'H:mm',  { zone: zonaOrigen });
 
     if (!dt.isValid) {
-      return interaction.reply({ content: 'Could not parse the time. Try: `9PM`, `9:30PM` or `21:00`', ephemeral: true });
+      return interaction.reply({ content: 'Could not parse the time. Try: `9PM`, `9:30PM` or `21:00`', flags: EPHEMERAL });
     }
 
-    const embed = new EmbedBuilder()
-      .setTitle('✦ Starcaller — Time Converter')
-      .setDescription(`**${horaStr.toUpperCase()} ${zonaStr}** around the world:`)
-      .setColor(0x9b59b6)
-      .setFooter({ text: 'Starcaller • Into the Stars FC' });
+    const embed = embedBase()
+      .setTitle('🕰️ Time Converter')
+      .setDescription(`**${horaStr.toUpperCase()} ${zonaStr}** around the world:`);
 
     for (const [nombre, { tz, bandera }] of Object.entries(zonas)) {
       const convertida = dt.setZone(tz);
@@ -111,15 +183,14 @@ client.on('interactionCreate', async (interaction) => {
     await interaction.deferReply();
     const status = await obtenerStatus();
 
-    const embed = new EmbedBuilder()
-      .setTitle('✦ Starcaller — Server Status')
-      .setColor(status && status.length > 0 ? 0x2ecc71 : 0xe74c3c)
-      .setFooter({ text: 'Starcaller • Into the Stars FC' });
+    const embed = embedBase()
+      .setTitle('🌐 Server Status')
+      .setColor(status && status.length > 0 ? COLOR.ok : COLOR.alerta);
 
     if (!status || status.length === 0) {
       embed.setDescription('⚠️ Could not retrieve server status at this time.');
     } else {
-      for (const s of status) {
+      for (const s of status.slice(0, 25)) { // embeds allow max 25 fields
         embed.addFields({ name: s.title, value: s.status ?? 'Unknown', inline: false });
       }
     }
@@ -129,36 +200,17 @@ client.on('interactionCreate', async (interaction) => {
 
   // ── /roll ──
   if (commandName === 'roll') {
-    const sides  = interaction.options.getInteger('sides') || 100;
+    const sides = interaction.options.getInteger('sides') ?? 100;
+    if (sides < 2 || sides > 1000) {
+      return interaction.reply({ content: 'The dice must have between 2 and 1000 sides.', flags: EPHEMERAL });
+    }
     const result = Math.floor(Math.random() * sides) + 1;
 
-    const embed = new EmbedBuilder()
-      .setTitle('✦ Starcaller — Dice Roll')
+    const embed = embedBase()
+      .setTitle('🎲 Dice Roll')
       .setDescription(`🎲 ${interaction.user.username} rolled a **d${sides}**\n\n# ${result}`)
-      .setColor(result === sides ? 0xf1c40f : 0x9b59b6)
-      .setFooter({ text: result === sides ? '✦ Critical hit! The stars favor you.' : 'Starcaller • Into the Stars FC' });
-
-    return interaction.reply({ embeds: [embed] });
-  }
-
-  // ── /weather ──
-  if (commandName === 'weather') {
-    const zonaInput = interaction.options.getString('zone') || 'Limsa Lominsa';
-    const resultado = getWeather(zonaInput);
-
-    if (!resultado) {
-      const lista = KNOWN_ZONES.join(', ');
-      return interaction.reply({
-        content: `Zone **${zonaInput}** not found.\nAvailable zones: ${lista}`,
-        ephemeral: true,
-      });
-    }
-
-    const embed = new EmbedBuilder()
-      .setTitle('✦ Starcaller — Eorzea Weather')
-      .setDescription(`${resultado.icon} Current weather in **${resultado.zone}**:\n\n# ${resultado.weather}`)
-      .setColor(0x9b59b6)
-      .setFooter({ text: `Changes in ~${resultado.minutesUntilNext} min • Starcaller • Into the Stars FC` });
+      .setColor(result === sides ? COLOR.brillante : COLOR.oro);
+    if (result === sides) embed.setFooter(pie('✦ Critical hit! The stars favor you.'));
 
     return interaction.reply({ embeds: [embed] });
   }
@@ -188,20 +240,16 @@ client.on('interactionCreate', async (interaction) => {
       return interaction.editReply({ content: '⚠️ Could not load character data. Try again later.' });
     }
 
-    let rangoFC = null;
-    if (perfil.fcId) rangoFC = await obtenerRangoFC(perfil.fcId, perfil.id);
-
-    const embed = new EmbedBuilder()
+    const embed = embedBase()
       .setTitle(`✦ ${perfil.nombre}`)
-      .setColor(0x9b59b6)
-      .setFooter({ text: 'Starcaller • Into the Stars FC' });
+      .setURL(`https://na.finalfantasyxiv.com/lodestone/character/${perfil.id}/`);
 
-    if (perfil.titulo)  embed.setDescription(`*${perfil.titulo}*`);
-    if (perfil.avatar)  embed.setThumbnail(perfil.avatar);
+    if (perfil.titulo) embed.setDescription(`*${perfil.titulo}*`);
+    if (perfil.avatar) embed.setThumbnail(perfil.avatar);
 
     embed.addFields(
-      { name: '🌍 Server', value: perfil.dc ? `${perfil.servidor} (${perfil.dc})` : perfil.servidor, inline: true },
-      { name: '🧬 Race',   value: perfil.raza,                                                        inline: true },
+      { name: '🌍 Server', value: perfil.dc ? `${perfil.servidor} (${perfil.dc})` : (perfil.servidor || 'Unknown'), inline: true },
+      { name: '🧬 Race',   value: perfil.raza || 'Unknown',                                                        inline: true },
     );
 
     if (perfil.job && perfil.jobNivel !== null) {
@@ -209,11 +257,7 @@ client.on('interactionCreate', async (interaction) => {
     }
 
     if (perfil.fcNombre) {
-      embed.addFields({
-        name:   '🏰 Free Company',
-        value:  rangoFC ? `${perfil.fcNombre}\nRank: **${rangoFC}**` : perfil.fcNombre,
-        inline: false,
-      });
+      embed.addFields({ name: '🏰 Free Company', value: perfil.fcNombre, inline: false });
     }
 
     return interaction.editReply({ embeds: [embed] });
@@ -222,52 +266,39 @@ client.on('interactionCreate', async (interaction) => {
   // ── /fashionreport ──
   if (commandName === 'fashionreport') {
     await interaction.deferReply();
-    const reporte = await obtenerFashionReport() ?? fashionReportActual;
+    const reporte = await obtenerFashionReport();
 
     if (!reporte) {
-      return interaction.editReply({ content: '⚠️ No Fashion Report available yet this week. Check back on Friday!' });
+      return interaction.editReply({ content: '⚠️ Could not load the Fashion Report right now. Try again later or check https://fashionreportxiv.com/' });
     }
 
-    const semana = reporte.week ? ` — Week ${reporte.week}` : '';
-    const embed  = new EmbedBuilder()
-      .setTitle(`✦ Starcaller — Fashion Report${semana}`)
-      .setDescription(`**${reporte.title}**\n\nScore up to **100 points** at the Gold Saucer this week!\n\n[Full details on Reddit →](${reporte.url})`)
-      .setColor(0x9b59b6)
-      .setFooter({ text: 'Starcaller • Into the Stars FC' });
-
-    if (reporte.image) embed.setImage(reporte.image);
-
-    return interaction.editReply({ embeds: [embed] });
+    return interaction.editReply({ embeds: [embedFashion(reporte, false)] });
   }
 
   // ── /help ──
   if (commandName === 'help') {
-    const embed = new EmbedBuilder()
-      .setTitle('✦ Starcaller — Commands')
-      .setColor(0x9b59b6)
-      .setDescription('*Greetings, adventurer. Here is what I can do for you:*')
+    const embed = embedBase()
+      .setTitle('📜 How may I help you?')
+      .setDescription('*Starcaller sets down her quill and smiles.*\nWelcome to the front desk, adventurer! Here is what I can do for you:')
       .addFields(
         { name: '/time [time] [zone]',  value: 'Convert a time across multiple zones.\nEx: `/time 9PM PST`',   inline: false },
         { name: '/server',              value: 'Check current FF14 server status.',                              inline: false },
         { name: '/roll [sides]',        value: 'Roll a dice. Default d100.\nEx: `/roll 20`',                    inline: false },
-        { name: '/weather [zone]',      value: 'Check Eorzea weather.\nEx: `/weather Ul\'dah`',                 inline: false },
-        { name: '/fashionreport',       value: 'Show the latest Fashion Report from Kaiyoko Star.',             inline: false },
+        { name: '/fashionreport',       value: "Show this week's Fashion Report: hints, easy 100 and dyes.",             inline: false },
         { name: '/perfil [name] [server]', value: 'Look up an FF14 character profile.\nEx: `/perfil Zenos yae Galvus Balmung`', inline: false },
         { name: '/help',                value: 'Show this menu.',                                                inline: false },
       )
-      .setFooter({ text: 'News, maintenance and fashion report alerts are posted automatically • Starcaller' });
+      .setFooter(pie('News, maintenance and the Fashion Report are pinned to the board automatically'));
 
     return interaction.reply({ embeds: [embed] });
   }
 
   // ── /setup-roles ──
   if (commandName === 'setup-roles') {
-    if (!interaction.member.permissions.has('Administrator')) {
-      return interaction.reply({ content: 'You need Administrator permissions to run this command.', ephemeral: true });
-    }
-
-    const canal = client.channels.cache.get(process.env.CHANNEL_ROLES);
-    if (!canal) return interaction.reply({ content: 'Could not find the roles channel. Check your CHANNEL_ROLES.', ephemeral: true });
+    // Who can use this is controlled by Discord (default: Administrator; editable in
+    // Server Settings → Integrations), so no extra permission check here.
+    const canal = client.channels.cache.get(config.canal('roles'));
+    if (!canal) return interaction.reply({ content: 'No roles channel set. Use `/config channel` to choose one.', flags: EPHEMERAL });
 
     const expansiones = [
       { label: 'A Realm Reborn',  emoji: '🌎', role: 'ARR Spoilers', style: ButtonStyle.Primary   },
@@ -278,197 +309,312 @@ client.on('interactionCreate', async (interaction) => {
       { label: 'Dawntrail',       emoji: '🌅', role: 'DT Spoilers',  style: ButtonStyle.Primary   },
     ];
 
+    // 3 buttons per row
     const rows = [];
-    let currentRow = new ActionRowBuilder();
-    let count = 0;
-
-    for (const exp of expansiones) {
-      const button = new ButtonBuilder()
-        .setCustomId(`role_${exp.role}`)
-        .setLabel(exp.label)
-        .setEmoji(exp.emoji)
-        .setStyle(exp.style);
-
-      currentRow.addComponents(button);
-      count++;
-
-      if (count % 3 === 0) {
-        rows.push(currentRow);
-        currentRow = new ActionRowBuilder();
-      }
+    for (let i = 0; i < expansiones.length; i += 3) {
+      rows.push(new ActionRowBuilder().addComponents(
+        expansiones.slice(i, i + 3).map(exp => new ButtonBuilder()
+          .setCustomId(`role_${exp.role}`)
+          .setLabel(exp.label)
+          .setEmoji(exp.emoji)
+          .setStyle(exp.style))
+      ));
     }
 
-    if (currentRow.components.length > 0) rows.push(currentRow);
-
-    const embed = new EmbedBuilder()
-      .setTitle('✦ Starcaller — Spoiler Roles')
+    const embed = embedBase()
+      .setTitle('🔖 Spoiler Roles')
       .setDescription(
-        `*The stars hold many secrets, adventurer...*\n\n` +
+        `*Starcaller slides a sign-up sheet across the desk.*\n\n` +
         `Select the expansions you have completed to unlock spoiler channels.\n` +
         `Click a button again to remove the role.\n\n` +
         `**⚠️ Only select roles for content you have finished!**`
-      )
-      .setColor(0x9b59b6)
-      .setFooter({ text: 'Starcaller • Into the Stars FC' });
+      );
 
     await canal.send({ embeds: [embed], components: rows });
-    return interaction.reply({ content: '✦ Role selection message posted!', ephemeral: true });
-  }
-});
-
-// ─── Bienvenida ──────────────────────────────────────────
-client.on('guildMemberAdd', async (member) => {
-  const canal = member.guild.channels.cache.find(c => c.name === 'general');
-  if (!canal) return;
-
-  const embed = new EmbedBuilder()
-    .setTitle('✦ A new soul arrives in Eorzea...')
-    .setDescription(
-      `The aether stirs as **${member.user.username}** steps through the aetheryte.\n\n` +
-      `Welcome to **Into the Stars** — glad to have you with us, adventurer! 🌟\n\n` +
-      `📜 Head over to <#${member.guild.channels.cache.find(c => c.name === 'rules')?.id ?? 'rules'}> before you begin your journey.\n` +
-      `🗺️ Tell us your tale in <#${member.guild.channels.cache.find(c => c.name === 'introductions')?.id ?? 'introductions'}>.\n` +
-      `⚔️ Check upcoming FC activities in <#${member.guild.channels.cache.find(c => c.name === 'fc-events')?.id ?? 'fc-events'}>.`
-    )
-    .setColor(0x9b59b6)
-    .setThumbnail(member.user.displayAvatarURL())
-    .setFooter({ text: 'Starcaller • Into the Stars FC' });
-
-  await canal.send({ embeds: [embed] });
-});
-
-// ─── Anuncios automáticos ────────────────────────────────
-async function verificarNoticias() {
-  try {
-  const canalNews        = client.channels.cache.get(process.env.CHANNEL_NEWS);
-  const canalMaintenance = client.channels.cache.get(process.env.CHANNEL_MAINTENANCE);
-
-  if (canalNews) {
-    const noticias = await obtenerNoticias('topics');
-    if (noticias.length > 0) {
-      const reciente = noticias[0];
-      if (ultimaNoticiaId === null) {
-        ultimaNoticiaId = reciente.id;
-      } else if (reciente.id !== ultimaNoticiaId) {
-        ultimaNoticiaId = reciente.id;
-        const embed = new EmbedBuilder()
-          .setTitle('✦ New FF14 News')
-          .setDescription(`**${reciente.title}**\n\n${reciente.description ?? '*No description available.*'}\n\n[Read on Lodestone](${reciente.url})`)
-          .setColor(0x9b59b6)
-          .setTimestamp()
-          .setFooter({ text: 'Starcaller • Auto Announcement' });
-        if (reciente.image) embed.setImage(reciente.image);
-        canalNews.send({ embeds: [embed] });
-      }
-    }
-  }
-
-  if (canalMaintenance) {
-    const mantenimientos = await obtenerMantenimiento();
-    if (mantenimientos.length > 0) {
-      const reciente = mantenimientos[0];
-      if (ultimoMantenimientoId === null) {
-        ultimoMantenimientoId = reciente.id;
-      } else if (reciente.id !== ultimoMantenimientoId) {
-        ultimoMantenimientoId = reciente.id;
-        const embed = new EmbedBuilder()
-          .setTitle('⚠️ Maintenance Alert')
-          .setDescription(
-            `**${reciente.title}**\n\n` +
-            `${reciente.description ?? '*Check the Lodestone for details.*'}\n\n` +
-            `[Full details on Lodestone](${reciente.url})`
-          )
-          .setColor(0xe74c3c)
-          .setTimestamp()
-          .setFooter({ text: 'Starcaller • Auto Announcement' });
-        canalMaintenance.send({ embeds: [embed] });
-      }
-    }
-  }
-
-  const canalUpdates = client.channels.cache.get(process.env.CHANNEL_UPDATES || process.env.CHANNEL_NEWS);
-  if (canalUpdates) {
-    const updates = await obtenerNoticias('updates');
-    if (updates.length > 0) {
-      const reciente = updates[0];
-      if (ultimoUpdateId === null) {
-        ultimoUpdateId = reciente.id;
-      } else if (reciente.id !== ultimoUpdateId) {
-        ultimoUpdateId = reciente.id;
-        const embed = new EmbedBuilder()
-          .setTitle('🔧 FF14 Update')
-          .setDescription(`**${reciente.title}**\n\n${reciente.description ?? '*No description available.*'}\n\n[Read on Lodestone](${reciente.url})`)
-          .setColor(0x3498db)
-          .setTimestamp()
-          .setFooter({ text: 'Starcaller • Auto Announcement' });
-        if (reciente.image) embed.setImage(reciente.image);
-        canalUpdates.send({ embeds: [embed] });
-      }
-    }
-  }
-
-  const canalNotices = client.channels.cache.get(process.env.CHANNEL_NOTICES || process.env.CHANNEL_NEWS);
-  if (canalNotices) {
-    const notices = await obtenerNoticias('notices');
-    if (notices.length > 0) {
-      const reciente = notices[0];
-      if (ultimoNoticeId === null) {
-        ultimoNoticeId = reciente.id;
-      } else if (reciente.id !== ultimoNoticeId) {
-        ultimoNoticeId = reciente.id;
-        const embed = new EmbedBuilder()
-          .setTitle('📢 FF14 Notice')
-          .setDescription(`**${reciente.title}**\n\n${reciente.description ?? '*No description available.*'}\n\n[Read on Lodestone](${reciente.url})`)
-          .setColor(0xe67e22)
-          .setTimestamp()
-          .setFooter({ text: 'Starcaller • Auto Announcement' });
-        if (reciente.image) embed.setImage(reciente.image);
-        canalNotices.send({ embeds: [embed] });
-      }
-    }
-  }
-  } catch (err) {
-    console.error('verificarNoticias error:', err.message);
+    return interaction.reply({ content: '✦ Role selection message posted!', flags: EPHEMERAL });
   }
 }
 
-// ─── Fashion Report automático ───────────────────────────
-async function verificarFashionReport() {
+// ─── /config ─────────────────────────────────────────────
+const PERMISOS_BASE = [
+  [PermissionFlagsBits.ViewChannel,  'View Channel'],
+  [PermissionFlagsBits.SendMessages, 'Send Messages'],
+  [PermissionFlagsBits.EmbedLinks,   'Embed Links'],
+];
+
+function permisosFaltantes(canal, clave) {
+  // the bot channel only receives slash-command replies, which don't need channel permissions
+  if (clave === 'bot') return [];
+  const requeridos = clave === 'fashion'
+    ? [...PERMISOS_BASE, [PermissionFlagsBits.ReadMessageHistory, 'Read Message History']]
+    : PERMISOS_BASE;
+  const tiene = canal.permissionsFor(client.user);
+  return requeridos.filter(([flag]) => !tiene?.has(flag)).map(([, nombre]) => nombre);
+}
+
+async function comandoConfig(interaction) {
+  // Who can use /config is controlled by Discord (default: Manage Server; editable in
+  // Server Settings → Integrations), so no extra permission check here.
+  const sub = interaction.options.getSubcommand();
+
+  if (sub === 'view') {
+    const etiquetas = { config: '', env: ' *(from .env)*', fallback: ' *(using News channel)*', none: '' };
+    const lineas = Object.entries(config.CANALES).map(([clave, def]) => {
+      const id = config.canal(clave);
+      const valor = id ? `<#${id}>` : (clave === 'welcome' ? '`#general` (default)' : '*not set*');
+      return `**${def.label}:** ${valor}${etiquetas[config.origen(clave)]}`;
+    });
+    const embed = embedBase()
+      .setTitle('🗂️ Front Desk Settings')
+      .setDescription(lineas.join('\n') + '\n\nChange with `/config channel`, reset with `/config clear`.');
+    return interaction.reply({ embeds: [embed], flags: EPHEMERAL });
+  }
+
+  const clave = interaction.options.getString('type');
+  const label = config.CANALES[clave].label;
+
+  if (sub === 'clear') {
+    config.setCanal(clave, null);
+    if (clave === 'fashion') ultimoFashionId = null;
+    const ahora = config.canal(clave);
+    return interaction.reply({
+      content: `✦ **${label}** reset.${ahora ? ` Now using <#${ahora}>.` : ' It is now disabled.'}`,
+      flags: EPHEMERAL,
+    });
+  }
+
+  if (sub === 'channel') {
+    const canal = interaction.options.getChannel('channel');
+    config.setCanal(clave, canal.id);
+
+    let msg = `✦ **${label}** will now use ${canal}.`;
+    const faltan = permisosFaltantes(canal, clave);
+    if (faltan.length > 0) msg += `\n⚠️ But I'm missing these permissions there: **${faltan.join(', ')}**. Please fix them or nothing will be posted.`;
+
+    if (clave === 'fashion') {
+      // check the new channel right away: posts this week's report there if it isn't already
+      ultimoFashionId = null;
+      verificarFashionReport();
+      if (faltan.length === 0) msg += '\nThis week\'s Fashion Report will be posted there shortly if it isn\'t already.';
+    }
+    return interaction.reply({ content: msg, flags: EPHEMERAL });
+  }
+}
+
+// ─── Bienvenida ──────────────────────────────────────────
+function mencionCanal(guild, nombre) {
+  const canal = guild.channels.cache.find(c => c.name === nombre);
+  return canal ? `<#${canal.id}>` : `**#${nombre}**`;
+}
+
+client.on('guildMemberAdd', async (member) => {
   try {
-    const canal = client.channels.cache.get(process.env.CHANNEL_FASHION || process.env.CHANNEL_NEWS);
+    const canal = member.guild.channels.cache.get(config.canal('welcome'))
+      ?? member.guild.channels.cache.find(c => c.name === 'general');
     if (!canal) return;
 
-    const reporte = await obtenerFashionReport();
+    const embed = embedBase()
+      .setTitle('✦ A new adventurer at the front desk!')
+      .setDescription(
+        `*Starcaller looks up from her ledger and smiles.*\n\n` +
+        `Welcome to **Into the Stars**, ${member}! Let me get your paperwork started. 🌟\n\n` +
+        `📜 Head over to ${mencionCanal(member.guild, 'rules')} before you begin your journey.\n` +
+        `🗺️ Tell us your tale in ${mencionCanal(member.guild, 'introductions')}.\n` +
+        `⚔️ Check upcoming FC activities in ${mencionCanal(member.guild, 'fc-events')}.`
+      )
+      .setThumbnail(member.user.displayAvatarURL());
+
+    await canal.send({ embeds: [embed] });
+  } catch (err) {
+    console.error('Welcome message error:', err.message);
+  }
+});
+
+// ─── Anuncios automáticos ────────────────────────────────
+const FUENTES = [
+  {
+    clave:  'topics',
+    canal:  () => config.canal('news'),
+    fetch:  () => obtenerNoticias('topics'),
+    titulo: '📰 FF14 News',
+    color:  COLOR.oro,
+    vacio:  '*No description available.*',
+    link:   'Read on Lodestone',
+  },
+  {
+    clave:  'maintenance',
+    canal:  () => config.canal('maintenance'),
+    fetch:  obtenerMantenimiento,
+    titulo: '⚠️ Maintenance Alert',
+    color:  COLOR.alerta,
+    vacio:  '*Check the Lodestone for details.*',
+    link:   'Full details on Lodestone',
+    sinImagen: true,
+  },
+  {
+    clave:  'updates',
+    canal:  () => config.canal('updates'),
+    fetch:  () => obtenerNoticias('updates'),
+    titulo: '🔧 FF14 Update',
+    color:  COLOR.ambar,
+    vacio:  '*No description available.*',
+    link:   'Read on Lodestone',
+  },
+  {
+    clave:  'notices',
+    canal:  () => config.canal('notices'),
+    fetch:  () => obtenerNoticias('notices'),
+    titulo: '📢 FF14 Notice',
+    color:  COLOR.claro,
+    vacio:  '*No description available.*',
+    link:   'Read on Lodestone',
+  },
+];
+
+// IDs already seen per source. `null` = not seeded yet (first fetch after boot only records, doesn't post).
+const vistos = Object.fromEntries(FUENTES.map(f => [f.clave, null]));
+
+function recordar(clave, ids) {
+  const set = vistos[clave] ?? new Set();
+  for (const id of ids) set.add(id);
+  // keep the set from growing forever
+  while (set.size > 200) set.delete(set.values().next().value);
+  vistos[clave] = set;
+}
+
+async function verificarFuente(fuente) {
+  try {
+    const canal = client.channels.cache.get(fuente.canal());
+    if (!canal) return;
+
+    const items = await fuente.fetch();
+    if (!items || items.length === 0) return;
+
+    if (vistos[fuente.clave] === null) {
+      recordar(fuente.clave, items.map(i => i.id));
+      return;
+    }
+
+    // items come newest-first; post oldest new item first so the channel reads in order
+    const nuevos = items.filter(i => !vistos[fuente.clave].has(i.id)).reverse();
+    for (const item of nuevos) {
+      const desc = (item.description ?? fuente.vacio).slice(0, 3500);
+      const embed = embedBase(fuente.color)
+        .setTitle(fuente.titulo)
+        .setDescription(`**${item.title}**\n\n${desc}\n\n[${fuente.link}](${item.url})`)
+        .setTimestamp()
+        .setFooter(pie(AUTO_TEXTO));
+      if (item.image && !fuente.sinImagen) embed.setImage(item.image);
+
+      await canal.send({ embeds: [embed] });
+      recordar(fuente.clave, [item.id]);
+    }
+  } catch (err) {
+    console.error(`Announcement error (${fuente.clave}):`, err.message);
+  }
+}
+
+async function verificarNoticias() {
+  for (const fuente of FUENTES) await verificarFuente(fuente);
+}
+
+// ─── Fashion Report automático ───────────────────────────
+let ultimoFashionId = null;
+let fashionEnCurso  = false; // avoids double posts if /config and the hourly check overlap
+
+const SLOT_EMOJI = {
+  weapon: '⚔️', head: '🎩', body: '👘', hands: '🧤', legs: '👖', feet: '👢',
+  ears: '💎', earrings: '💎', neck: '📿', necklace: '📿', wrist: '⌚', wrists: '⌚', bracelet: '⌚', ring: '💍', rings: '💍',
+};
+const slotNombre = s => `${SLOT_EMOJI[s.toLowerCase()] ?? '✦'} ${s.charAt(0).toUpperCase()}${s.slice(1)}`;
+
+function embedFashion(reporte, auto) {
+  const embed = embedBase(COLOR.brillante)
+    .setTitle(auto ? `👗 Fashion Report — Week ${reporte.week} is here!` : `👗 Fashion Report — Week ${reporte.week}`)
+    .setURL(reporte.links.site)
+    .setDescription(`## ${reporte.title}\nScore up to **100 points** at the Gold Saucer this week!`)
+    .setFooter(pie(`Data from fashionreportxiv.com by Kaiyoko Star • ${FC_NOMBRE}`));
+  if (auto) embed.setTimestamp();
+
+  if (reporte.hints.length > 0) {
+    embed.addFields({
+      name:  '📜 Hints',
+      value: reporte.hints.map(h => `${slotNombre(h.slot)}: **${h.hint}**`).join('\n').slice(0, 1024),
+    });
+  }
+
+  if (reporte.easy100.items.length > 0) {
+    embed.addFields({
+      name:  '💯 Easy 100',
+      value: reporte.easy100.items.map(i => `${slotNombre(i.slot)}: ${i.name}`).join('\n').slice(0, 1024),
+    });
+  }
+
+  const dyes = Object.entries(reporte.easy100.dyes);
+  if (dyes.length > 0) {
+    embed.addFields({
+      name:  '🎨 Dyes',
+      value: dyes.map(([slot, dye]) => `${slotNombre(slot)}: ${dye}`).join('\n').slice(0, 1024),
+    });
+  }
+
+  const links = [`[Fashion Report XIV](${reporte.links.site})`];
+  if (reporte.links.theorycraft) links.push(`[Theorycraft](${reporte.links.theorycraft})`);
+  if (reporte.links.results)     links.push(`[Results](${reporte.links.results})`);
+  embed.addFields({ name: '🔗 Links', value: links.join(' • ') });
+
+  return embed;
+}
+
+async function verificarFashionReport() {
+  if (fashionEnCurso) return;
+  fashionEnCurso = true;
+  try {
+    const canal = client.channels.cache.get(config.canal('fashion'));
+    if (!canal) return;
+
+    const reporte = await obtenerFashionReport({ forzar: true });
     if (!reporte) return;
 
-    if (ultimoFashionId === null) { ultimoFashionId = reporte.id; return; }
+    // After a restart we don't remember what we posted, so ask the channel itself:
+    // if this week's announcement is already among the bot's recent messages, don't repeat it.
+    if (ultimoFashionId === null) {
+      const recientes = await canal.messages.fetch({ limit: 20 });
+      const yaPublicado = recientes.some(m =>
+        m.author.id === client.user.id &&
+        m.embeds.some(e => e.title?.includes(`Week ${reporte.week} `))
+      );
+      if (yaPublicado) { ultimoFashionId = reporte.id; return; }
+    }
     if (reporte.id === ultimoFashionId) return;
 
-    ultimoFashionId     = reporte.id;
-    fashionReportActual = reporte;
-
-    const semana = reporte.week ? ` — Week ${reporte.week}` : '';
-    const embed  = new EmbedBuilder()
-      .setTitle(`✦ Fashion Report${semana} is here!`)
-      .setDescription(`**${reporte.title}**\n\nScore up to **100 points** at the Gold Saucer this week!\n\n[Full details on Reddit →](${reporte.url})`)
-      .setColor(0x9b59b6)
-      .setTimestamp()
-      .setFooter({ text: 'Starcaller • Auto Announcement' });
-
-    if (reporte.image) embed.setImage(reporte.image);
-    canal.send({ embeds: [embed] });
+    await canal.send({ embeds: [embedFashion(reporte, true)] });
+    ultimoFashionId = reporte.id;
   } catch (err) {
     console.error('verificarFashionReport error:', err.message);
+  } finally {
+    fashionEnCurso = false;
   }
 }
 
 // ─── Bot listo ───────────────────────────────────────────
-client.once('ready', () => {
+client.once('clientReady', async () => {
   console.log(`✦ Starcaller online as ${client.user.tag}`);
+  // load the member list once so the "adventurers" status counts real people
+  for (const guild of client.guilds.cache.values()) {
+    await guild.members.fetch().catch(err => console.error('Member fetch failed:', err.message));
+  }
   rotarStatus();
+  // run once now so the "seen" state is seeded at boot, not 30-60 min later
+  verificarNoticias();
+  verificarFashionReport();
   setInterval(rotarStatus,             15 * 60 * 1000);
   setInterval(verificarNoticias,       30 * 60 * 1000);
   setInterval(verificarFashionReport,  60 * 60 * 1000);
 });
+
+// ─── Red de seguridad ────────────────────────────────────
+client.on('error', err => console.error('Discord client error:', err));
+process.on('unhandledRejection', err => console.error('Unhandled rejection:', err));
 
 client.login(process.env.DISCORD_TOKEN);

@@ -38,6 +38,18 @@ function baseEmbed(color = COLOR.gold) {
     .setFooter(footer(FC_NAME));
 }
 
+// /profile: embed color and icon follow the character's active job role
+const JOB_ROLES = {
+  tank:     { color: 0x3D6FD6, icon: '🛡️', jobs: ['Paladin', 'Warrior', 'Dark Knight', 'Gunbreaker', 'Gladiator', 'Marauder'] },
+  healer:   { color: 0x3FA661, icon: '💚', jobs: ['White Mage', 'Scholar', 'Astrologian', 'Sage', 'Conjurer'] },
+  crafter:  { color: 0x9B6BCC, icon: '🔨', jobs: ['Carpenter', 'Blacksmith', 'Armorer', 'Goldsmith', 'Leatherworker', 'Weaver', 'Alchemist', 'Culinarian'] },
+  gatherer: { color: 0xC9A227, icon: '⛏️', jobs: ['Miner', 'Botanist', 'Fisher'] },
+};
+const DPS_ROLE = { color: 0xC0392B, icon: '⚔️' };
+const jobRole = (job) => Object.values(JOB_ROLES).find(r => r.jobs.includes(job)) ?? (job ? DPS_ROLE : { color: COLOR.gold, icon: '⚔️' });
+const CITY_ICONS = { 'Gridania': '🌳', 'Limsa Lominsa': '⚓', "Ul'dah": '🏜️' };
+const GC_ICONS   = { 'Order of the Twin Adder': '🐍', 'Maelstrom': '🌊', 'Immortal Flames': '🔥' };
+
 // Origin time zones accepted by /time
 const SOURCE_ZONES = {
   'PST': 'America/Los_Angeles',
@@ -242,27 +254,37 @@ async function handleInteraction(interaction) {
       return interaction.editReply({ content: '⚠️ Could not load character data. Try again later.' });
     }
 
-    const embed = baseEmbed()
+    const lodestoneUrl = `https://na.finalfantasyxiv.com/lodestone/character/${profile.id}/`;
+    const role = jobRole(profile.job);
+
+    const intro = [];
+    if (profile.title) intro.push(`*${profile.title}*`);
+    const origin = [profile.race, profile.clan].filter(Boolean).join(' · ');
+    if (origin) intro.push(`${origin}${profile.gender ? ` ${profile.gender}` : ''}`);
+
+    const embed = baseEmbed(role.color)
       .setTitle(`✦ ${profile.name}`)
-      .setURL(`https://na.finalfantasyxiv.com/lodestone/character/${profile.id}/`);
+      .setURL(lodestoneUrl);
+    if (intro.length)     embed.setDescription(intro.join('\n'));
+    if (profile.avatar)   embed.setThumbnail(profile.avatar);
+    if (profile.portrait) embed.setImage(profile.portrait);
 
-    if (profile.title)  embed.setDescription(`*${profile.title}*`);
-    if (profile.avatar) embed.setThumbnail(profile.avatar);
+    const fields = [
+      { name: '🌍 Home World', value: profile.dc ? `${profile.server} · ${profile.dc}` : (profile.server || 'Unknown') },
+    ];
+    if (profile.job && profile.jobLevel !== null) fields.push({ name: `${role.icon} Active Job`, value: `${profile.job} · Lv.${profile.jobLevel}` });
+    if (profile.fcName)   fields.push({ name: '🏰 Free Company', value: profile.fcName });
+    if (profile.nameday)  fields.push({ name: '🎂 Nameday',       value: profile.nameday });
+    if (profile.guardian) fields.push({ name: '✨ Guardian',      value: profile.guardian });
+    if (profile.city)     fields.push({ name: '🏙️ City-state',    value: `${CITY_ICONS[profile.city] ?? ''} ${profile.city}`.trim() });
+    if (profile.gc)       fields.push({ name: '🎖️ Grand Company', value: `${GC_ICONS[profile.gc.name] ?? ''} ${profile.gc.name}${profile.gc.rank ? `\n*${profile.gc.rank}*` : ''}`.trim() });
+    embed.addFields(fields.map(f => ({ ...f, inline: true })));
 
-    embed.addFields(
-      { name: '🌍 Server', value: profile.dc ? `${profile.server} (${profile.dc})` : (profile.server || 'Unknown'), inline: true },
-      { name: '🧬 Race',   value: profile.race || 'Unknown',                                                     inline: true },
+    const buttons = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('View on Lodestone').setEmoji('📜').setURL(lodestoneUrl),
     );
 
-    if (profile.job && profile.jobLevel !== null) {
-      embed.addFields({ name: '⚔️ Active Job', value: `${profile.job} Lv.${profile.jobLevel}`, inline: true });
-    }
-
-    if (profile.fcName) {
-      embed.addFields({ name: '🏰 Free Company', value: profile.fcName, inline: false });
-    }
-
-    return interaction.editReply({ embeds: [embed] });
+    return interaction.editReply({ embeds: [embed], components: [buttons] });
   }
 
   // ── /fashionreport ──
@@ -386,8 +408,25 @@ async function handleConfig(interaction) {
   }
 
   if (sub === 'channel') {
-    const channel = interaction.options.getChannel('channel');
-    config.setChannel(key, channel.id);
+    // If the bot isn't really in this server (e.g. invited without the "bot" scope), Discord
+    // hands us a partial channel with no permissionsFor(): fetch the real one or explain.
+    let channel = interaction.options.getChannel('channel');
+    if (typeof channel.permissionsFor !== 'function') {
+      channel = await client.channels.fetch(channel.id).catch(() => null);
+      if (!channel) {
+        return interaction.reply({
+          content: '⚠️ I can\'t see that channel. Make sure I was invited **as a bot** (not only for commands) and that I can view the channel.',
+          flags: EPHEMERAL,
+        });
+      }
+    }
+
+    try {
+      config.setChannel(key, channel.id);
+    } catch (err) {
+      console.error('Could not save config:', err);
+      return interaction.reply({ content: '⚠️ I couldn\'t save the setting (storage error). Check the bot logs.', flags: EPHEMERAL });
+    }
 
     let msg = `✦ **${label}** will now use ${channel}.`;
     const missing = missingPermissions(channel, key);
@@ -650,19 +689,38 @@ function itemCard(item) {
   return card.setDescription(parts.join('\n\n').slice(0, 4096));
 }
 
+// Fashion Report judging runs from Friday 08:00 UTC until the weekly reset, Tuesday 08:00 UTC
+function judgingWindow(now = DateTime.utc()) {
+  let reset = now.set({ weekday: 2, hour: 8, minute: 0, second: 0, millisecond: 0 });
+  if (reset <= now) reset = reset.plus({ weeks: 1 });
+  const opens = reset.minus({ days: 4 });
+  return { open: now >= opens, opens: Math.floor(opens.toSeconds()), closes: Math.floor(reset.toSeconds()) };
+}
+
 // Returns the list of embeds for one message: the report + one card per Easy 100 item
 function fashionEmbeds(report, auto) {
+  const judging = judgingWindow();
+  const judgingLine = judging.open
+    ? `🟢 **Judging is open!** Ends <t:${judging.closes}:R>`
+    : `⏳ Judging opens <t:${judging.opens}:F> (<t:${judging.opens}:R>)`;
+
   const embed = baseEmbed(COLOR.bright)
-    .setTitle(auto ? `Fashion Report — Week ${report.week} is here!` : `Fashion Report — Week ${report.week}`)
+    .setTitle(auto ? `👗 Fashion Report — Week ${report.week} is here!` : `👗 Fashion Report — Week ${report.week}`)
     .setURL(report.links.site)
-    .setDescription(`## ${report.title}\nScore up to **100 points** at the Gold Saucer this week!`)
+    .setDescription([
+      `## ✨ ${report.title} ✨`,
+      'Masked Rose awaits at the Gold Saucer! Score up to **100 points** this week.',
+      judgingLine,
+    ].join('\n'))
     .setFooter(footer(`Data from fashionreportxiv.com by Kaiyoko Star • ${FC_NAME}`));
   if (auto) embed.setTimestamp();
 
+  // Hints and dyes side by side
   if (report.hints.length > 0) {
     embed.addFields({
-      name:  'Hints',
-      value: report.hints.map(h => `${slotLabel(h.slot)}: **${h.hint}**`).join('\n').slice(0, 1024),
+      name:   '💡 Hints',
+      value:  report.hints.map(h => `${slotLabel(h.slot)}\n└ **${h.hint}**`).join('\n').slice(0, 1024),
+      inline: true,
     });
   }
 
@@ -670,19 +728,20 @@ function fashionEmbeds(report, auto) {
   if (dyes.length > 0) {
     const dyeIcon = appEmojis.get('fr_dye') ?? '🎨';
     embed.addFields({
-      name:  'Dyes',
-      value: dyes.map(([slot, dye]) => `${slotLabel(slot)}: ${dyeIcon} ${dye}`).join('\n').slice(0, 1024),
+      name:   '🎨 Dyes',
+      value:  dyes.map(([slot, dye]) => `${slotLabel(slot)}\n└ ${dyeIcon} **${dye}**`).join('\n').slice(0, 1024),
+      inline: true,
     });
   }
 
   if (report.easy100.items.length > 0) {
-    embed.addFields({ name: 'Easy 100', value: 'Wear these pieces for an easy 100 points ↓' });
+    embed.addFields({ name: '👑 Easy 100', value: 'Wear these pieces for an easy **100 points** ↓' });
   }
 
   const links = [`[Fashion Report XIV](${report.links.site})`];
   if (report.links.theorycraft) links.push(`[Theorycraft](${report.links.theorycraft})`);
   if (report.links.results)     links.push(`[Results](${report.links.results})`);
-  embed.addFields({ name: 'Links', value: links.join(' • ') });
+  embed.addFields({ name: '🔗 Links', value: links.join(' • ') });
 
   // Discord allows up to 10 embeds per message
   const embeds = [embed, ...report.easy100.items.slice(0, 9).map(itemCard)];

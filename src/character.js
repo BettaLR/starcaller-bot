@@ -56,12 +56,20 @@ async function getProfile(id) {
     const worldStr = $('.frame__chara__world').text().trim();
     const title    = $('.frame__chara__title').text().trim() || null;
     const avatar   = $('.frame__chara__face img, .character__detail__image img').first().attr('src') ?? null;
+    const portrait = $('.character__detail__image img').first().attr('src') ?? null; // full-body render
 
-    // Race/Clan/Gender — first block looks like "Miqo'te<br>Seeker of the Sun / ♀".
-    // Turn <br> into a newline so race and clan don't get glued together.
-    const raceBlock = $('.character-block__name').first();
-    raceBlock.find('br').replaceWith('\n');
-    const race = raceBlock.text().split('\n')[0].trim() || null;
+    // Profile blocks, keyed by their title: "Race/Clan/Gender", "Nameday", "Guardian",
+    // "City-state", "Grand Company". Each title is followed by its value.
+    const blocks = {};
+    $('.character-block__title').each((_, el) => {
+      const value = $(el).nextAll('.character-block__name, .character-block__birth').first();
+      value.find('br').replaceWith('\n'); // "Miqo'te<br>Seeker of the Sun / ♀"
+      blocks[$(el).text().trim()] = value.text().trim();
+    });
+
+    const [race = null, clanLine = ''] = (blocks['Race/Clan/Gender'] ?? '').split('\n').map(s => s.trim());
+    const [clan, gender] = clanLine.split('/').map(s => s.trim());
+    const [gcName, gcRank] = (blocks['Grand Company'] ?? '').split('/').map(s => s.trim());
 
     // Active job — level text is "LEVEL 100", so extract the digits
     const levelText  = $('.character__class__data p').first().text().trim();
@@ -84,8 +92,15 @@ async function getProfile(id) {
       name,
       server: serverMatch ? serverMatch[1].trim() : worldStr,
       dc:     dcMatch ? dcMatch[1].trim() : null,
-      race,
+      race:     race || null,
+      clan:     clan || null,
+      gender:   gender || null,
+      nameday:  blocks['Nameday'] || null,
+      guardian: blocks['Guardian'] || null,
+      city:     blocks['City-state'] || null,
+      gc:       gcName ? { name: gcName, rank: gcRank || null } : null,
       avatar,
+      portrait,
       title,
       job,
       jobLevel,
